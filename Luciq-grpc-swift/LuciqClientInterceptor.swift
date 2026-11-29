@@ -1,6 +1,6 @@
 //
-//  InstabugClientInterceptor.swift
-//  InstabugClientInterceptor
+//  LuciqClientInterceptor.swift
+//  LuciqClientInterceptor
 //
 //  Created by Hussein Kishk on 09/01/2022.
 //
@@ -9,9 +9,10 @@ import Foundation
 import GRPC
 import NIO
 import NIOHPACK
-import Instabug
+import SwiftProtobuf
+import LuciqSDK
 
-open class InstabugClientInterceptor<Request: InstabugGRPCDataProtocol, Response: InstabugGRPCDataProtocol>: ClientInterceptor<Request, Response> {
+open class LuciqClientInterceptor<Request, Response>: ClientInterceptor<Request, Response>, @unchecked Sendable {
 
     public init(port: Int? = nil) {
         super.init()
@@ -59,9 +60,7 @@ open class InstabugClientInterceptor<Request: InstabugGRPCDataProtocol, Response
             }
 
         case let .message(request, _):
-            if let dataCount = request.gRPCRequestData?.count {
-                networkLog.requestBodySize += dataCount
-            }
+            networkLog.requestBodySize += serializedSize(of: request)
         case .end: break
         }
         
@@ -83,9 +82,7 @@ open class InstabugClientInterceptor<Request: InstabugGRPCDataProtocol, Response
             }
 
         case let .message(response):
-            if let dataCount = response.gRPCRequestData?.count {
-                networkLog.responseBodySize += dataCount
-            }
+            networkLog.responseBodySize += serializedSize(of: response)
 
         case let .end(status, trailers):
             networkLog.responseCode = status.code.rawValue
@@ -104,9 +101,6 @@ open class InstabugClientInterceptor<Request: InstabugGRPCDataProtocol, Response
                 networkLog.errorCode = status.code.rawValue
                 networkLog.errorDomain = status.description
             }
-            if let startTime = networkLog.startTime {
-                networkLog.duration = Date().timeIntervalSince1970 - startTime
-            }
             addGrpcNetworkLog()
         }
 
@@ -120,9 +114,13 @@ open class InstabugClientInterceptor<Request: InstabugGRPCDataProtocol, Response
         networkLog.errorCode = (error as NSError).code
         networkLog.errorDomain = (error as NSError).domain
         addGrpcNetworkLog()
+        context.errorCaught(error)
     }
 
     func addGrpcNetworkLog() {
+        if let startTime = networkLog.startTime {
+            networkLog.duration = Date().timeIntervalSince1970 - startTime
+        }
         if networkLog.responseHeaders["content-type"] != nil {
             networkLog.requestHeaders["content-type"] = networkLog.responseHeaders["content-type"]
         }
@@ -166,6 +164,22 @@ open class InstabugClientInterceptor<Request: InstabugGRPCDataProtocol, Response
         return authority
     }
     
+    private func serializedSize(of message: Any) -> Int {
+        do {
+            if let message = message as? any SwiftProtobuf.Message {
+                return try message.serializedData().count
+            }
+            if let payload = message as? GRPCPayload {
+                var buffer = ByteBufferAllocator().buffer(capacity: 0)
+                try payload.serialize(into: &buffer)
+                return buffer.readableBytes
+            }
+        } catch {
+            return 0
+        }
+        return 0
+    }
+
     private func addingExternalTraceIDHeader(to metadataHeaders: HPACKHeaders) -> HPACKHeaders {
         let externalTraceIDHeader = NetworkLogger.newExternalTraceIDHeader()
         guard let externalTraceIDHeader = externalTraceIDHeader else {
@@ -197,6 +211,7 @@ struct GRPCNetworkLog {
     var serverErrorMessage: String?
 }
 
-public protocol InstabugGRPCDataProtocol {
+@available(*, deprecated, message: "LuciqClientInterceptor measures each message. Remove this conformance.")
+public protocol LuciqGRPCDataProtocol {
     var gRPCRequestData: Data? { get }
 }
